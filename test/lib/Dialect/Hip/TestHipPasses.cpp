@@ -359,10 +359,9 @@ struct TestMakeGqaSoftcapUnsupportedPass final
 } // namespace
 
 void mlir::hip::test::registerHipTestPasses(DialectRegistry &registry) {
-  registry.addExtension(
-      +[](MLIRContext *, HipDialect *dialect) {
-        RegisteredOperationName::insert<TestMalformedReifyOp>(*dialect);
-      });
+  registry.addExtension(+[](MLIRContext *, HipDialect *dialect) {
+    RegisteredOperationName::insert<TestMalformedReifyOp>(*dialect);
+  });
   PassRegistration<TestHipDpsDefaultReifyPass>();
   PassRegistration<TestGqaReifyFailureAtomicPass>();
   PassRegistration<TestOneHotReifyFailureAtomicPass>();
