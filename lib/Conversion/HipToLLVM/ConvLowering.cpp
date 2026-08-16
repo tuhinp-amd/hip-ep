@@ -11,12 +11,12 @@ namespace {
 
 // ===== Convolution ops ================================
 
-// hip.conv(%ctx, %input, %weights, %bias, %output)
-//   -> wrap_miopenConvolutionForward(ctx, input, input_n, input_c, input_h,
-//                                     input_w, weights, weights_k, bias,
-//                                     output, output_h, output_w, kernel_h,
-//                                     kernel_w, stride_h, stride_w, pad_top,
-//                                     pad_left, pad_bottom, pad_right,
+// hip.conv(%ctx, %shape_valid, %input, %weights, %bias, %output)
+//   -> wrap_miopenConvolutionForward(ctx, shape_valid, input, input_n, input_c,
+//                                     input_h, input_w, weights, weights_k,
+//                                     bias, output, output_h, output_w,
+//                                     kernel_h, kernel_w, stride_h, stride_w,
+//                                     pad_top, pad_left, pad_bottom, pad_right,
 //                                     dilation_h, dilation_w, group, data_type)
 //
 // Before:
@@ -58,6 +58,7 @@ struct ConvOpLowering : public ConvertOpToLLVMPattern<ConvOp> {
     // int wrap_miopenConvolutionForward(
     //     RuntimeState* state,    // Opaque pointer - extracts handle/stream
     //                             // internally
+    //     int64_t shape_valid,    // Dynamic output-shape validity
     //     void* input,            // Input tensor data pointer
     //     int64_t input_n,        // Input batch size
     //     int64_t input_c,        // Input channels
@@ -93,6 +94,8 @@ struct ConvOpLowering : public ConvertOpToLLVMPattern<ConvOp> {
 
     // Extract memref pointers (aligned pointers from descriptors)
     Value statePtr = adaptor.getCtx(); // RuntimeState* (opaque)
+    Value shapeValid =
+        LLVM::ZExtOp::create(rewriter, loc, i64Type, adaptor.getShapeValid());
     Value inputPtr =
         extractContiguousMemRefPtr(adaptor.getInput(), rewriter, loc);
     Value weightsPtr =
@@ -184,6 +187,7 @@ struct ConvOpLowering : public ConvertOpToLLVMPattern<ConvOp> {
     // Build function signature
     SmallVector<Type, 25> paramTypes = {
         ptrType, // state
+        i64Type, // shape_valid
         ptrType, // input
         i64Type, // input_n
         i64Type, // input_c
@@ -217,10 +221,11 @@ struct ConvOpLowering : public ConvertOpToLLVMPattern<ConvOp> {
 
     // Build argument list matching the signature
     SmallVector<Value, 25> args = {
-        statePtr,   inputPtr, inputN,    inputC,    inputH,   inputW,
-        weightsPtr, weightsK, biasPtr,   outputPtr, outputH,  outputW,
-        kernelH,    kernelW,  strideH,   strideW,   padTop,   padLeft,
-        padBottom,  padRight, dilationH, dilationW, groupVal, dataType};
+        statePtr,  shapeValid, inputPtr,   inputN,   inputC,
+        inputH,    inputW,     weightsPtr, weightsK, biasPtr,
+        outputPtr, outputH,    outputW,    kernelH,  kernelW,
+        strideH,   strideW,    padTop,     padLeft,  padBottom,
+        padRight,  dilationH,  dilationW,  groupVal, dataType};
 
     // Call the runtime function
     LLVM::CallOp::create(rewriter, loc, *funcOp, args);
