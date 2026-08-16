@@ -17,6 +17,11 @@ All compute ops support **dual-mode operation**:
 - **Memref mode** (default for hand-written tests): operands are `memref<...>`, no results, writes in-place.
 - **Tensor mode** (used by `--convert-onnx-to-hip` and bufferization): operands are `tensor<...>`, returns results. Standard `--one-shot-bufferize` can then lower tensor mode to memref mode automatically.
 
+Every compute DPS op declares exactly one explicit shape contract: same-shape,
+broadcast, reduction, semantic, payload, or outs-authoritative. The local LIT
+inventory audit enforces those declarations and their verifier/reifier policy;
+see [HIP shape contract inventory](design/hip-shape-contract-inventory.md).
+
 ---
 
 ## Types
@@ -49,7 +54,9 @@ Matrix multiplication backed by the hipBLASLt library (`hipblasLtMatmul`).
 The generated-code ABI carries both contraction extents and validates their
 equality plus every right-aligned batch axis before dispatch. Either operand may
 be a single matrix broadcast across all output batches or provide one matrix
-per output batch.
+one matrix per output batch, including when the leading extents are dynamic.
+Static partial per-axis broadcasting is rejected during compilation, while
+dynamically concealed partial layouts return a recoverable runtime error.
 
 ---
 

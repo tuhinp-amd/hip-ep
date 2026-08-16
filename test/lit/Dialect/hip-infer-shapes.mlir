@@ -323,25 +323,18 @@ func.func @refine_gemm_2d_from_inputs(%ctx: !hip.context,
 
 // -----
 
-// Same-shape unary ops (silu, sigmoid, softplus, gelu, reciprocal, sqrt,
-// not, cos, sin, neg, cast, sign, cumsum, scatter_nd) select the shared
-// `HipDpsOp` default-reify family, which lifts each
-// output dim from the DPS `outs` operand's runtime shape. The DPS
-// contract pins `result.type == outs.type`, so the consumer-side pass
-// has signal to refine only when `outs` carries static dims that the
-// result type doesn't (rare in practice; the in-tree converters keep
-// `outs.type` aligned with the inferred ONNX result type from the
-// start). When `outs` is fully dynamic, the pass becomes a no-op for
-// these ops — `hip.cos` is the canonical example pinned here.
-// CHECK-LABEL: func.func @noop_on_cos_dynamic_outs
-// CHECK:         %[[E:.*]] = tensor.empty(%{{.*}}, %{{.*}}, %{{.*}}) : tensor<?x?x?xf32>
+// `Hip_DpsOp_SameShape` reifies from each op's named semantic source, not its
+// DPS init. Even a fully-dynamic init is refined when the source has a static
+// extent; `hip.cos` exercises the x/y accessor family here.
+// CHECK-LABEL: func.func @refine_cos_from_named_input
+// CHECK:         %[[E:.*]] = tensor.empty(%{{.*}}, %{{.*}}) : tensor<?x?x4096xf32>
 // CHECK:         %[[Y:.*]] = hip.cos
-// CHECK-SAME:                  outs(%[[E]] : tensor<?x?x?xf32>) : tensor<?x?x?xf32>
-// CHECK-NOT:     tensor.cast
-// CHECK:         return %[[Y]] : tensor<?x?x?xf32>
-func.func @noop_on_cos_dynamic_outs(%ctx: !hip.context,
-                                    %x: tensor<?x?x4096xf32>,
-                                    %d0: index, %d1: index, %d2: index)
+// CHECK-SAME:                  outs(%[[E]] : tensor<?x?x4096xf32>) : tensor<?x?x4096xf32>
+// CHECK:         %[[CAST:.*]] = tensor.cast %[[Y]] : tensor<?x?x4096xf32> to tensor<?x?x?xf32>
+// CHECK:         return %[[CAST]] : tensor<?x?x?xf32>
+func.func @refine_cos_from_named_input(%ctx: !hip.context,
+                                       %x: tensor<?x?x4096xf32>,
+                                       %d0: index, %d1: index, %d2: index)
     -> tensor<?x?x?xf32> {
   %e = tensor.empty(%d0, %d1, %d2) : tensor<?x?x?xf32>
   %y = hip.cos(%ctx)
@@ -577,14 +570,12 @@ func.func @refine_reduce_mean_keepdims_constant_axes(%ctx: !hip.context,
 
 // -----
 
-// `hip.pad` (along with tile, expand, slice, range) uses the shared
-// default-reify family — the generated dispatcher walks
-// `getDpsInits()` and lifts each output dim from the DPS `outs`
-// operand's runtime shape via `tensor::getMixedSizes`. Static dims
-// become `IndexAttr` (which the pass can use to tighten); dynamic
-// dims emit `tensor.dim %output, %i` (a no-op tightening that the
-// pass discards). Per-op arithmetic for these ops (e.g.
-// `tensor::PadOp`'s `affine.apply (d0 + d1 + d2)` recipe) is deferred.
+// `hip.pad` has a handwritten payload-aware reifier. When pads cannot be
+// inspected there, its reviewed fallback reports the already-exact destination
+// shape through `HipDpsOp`. Static destination dims can tighten the result;
+// dynamic dims remain dynamic. Tile, Expand, and Range have the same reviewed
+// payload-dependent fallback policy. Slice does not: it always reifies from its
+// normalized exact extent operands, as tested below.
 //
 // This LIT case is the contract guard for the default outs-lift path:
 //   1. The op's reify ALWAYS returns success() — no crash, no failure
@@ -595,11 +586,9 @@ func.func @refine_reduce_mean_keepdims_constant_axes(%ctx: !hip.context,
 //
 // We also exercise the optional `cval` branch of pad's assembly format
 // here (the most common ONNX Pad shape) — the reify path doesn't read
-// `cval` but we want to make sure the auto-emit works on the variant
+// `cval` but we want to make sure reification works on the variant
 // with a non-empty optional segment, not just the bare-minimum shape.
 //
-// (Same default path also covers tile, expand, slice, range — one LIT
-// case is enough to guard the contract.)
 // CHECK-LABEL: func.func @refine_pad_dps_out_fallback
 // CHECK:         %[[E:.*]] = tensor.empty(%{{.*}}, %{{.*}}) : tensor<?x?xf32>
 // CHECK:         %[[Y:.*]] = hip.pad
@@ -732,15 +721,16 @@ func.func @refine_slice_tier1_constant_indices(%ctx: !hip.context,
 
 // -----
 
-// A mixed static/dynamic exact extent refines only the constant dimension.
-// CHECK-LABEL: func.func @refine_slice_non_foldable_falls_back_to_outs
+// A mixed static/dynamic exact extent refines only the constant dimension;
+// the dynamic dimension remains tied directly to `%d0`.
+// CHECK-LABEL: func.func @refine_slice_mixed_exact_extents
 // CHECK-NOT:     arith.subi
 // CHECK-NOT:     arith.divsi
 // CHECK:         %[[E:.*]] = tensor.empty(%{{.*}}) : tensor<10x?xf32>
 // CHECK:         %[[Y:.*]] = hip.slice
 // CHECK-SAME:                  outs(%[[E]] : tensor<10x?xf32>){{.*}}: tensor<10x?xf32>
 // CHECK:         tensor.cast %[[Y]] : tensor<10x?xf32> to tensor<?x?xf32>
-func.func @refine_slice_non_foldable_falls_back_to_outs(
+func.func @refine_slice_mixed_exact_extents(
     %ctx: !hip.context,
     %data: tensor<10x4xf32>,
     %d0: index)

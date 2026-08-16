@@ -85,26 +85,6 @@ LogicalResult GlobalPoolOp::reifyResultShapes(
 }
 
 //===----------------------------------------------------------------------===//
-// PoolOp
-//===----------------------------------------------------------------------===//
-
-LogicalResult
-PoolOp::reifyResultShapes(OpBuilder &b,
-                          ReifiedRankedShapedTypeDims &reifiedReturnShapes) {
-  if (getNumResults() < 1 || getNumResults() > 2)
-    return failure();
-  FailureOr<SmallVector<OpFoldResult>> shape = mlir::hip::reifyPoolResultShape(
-      b, getLoc(), getInput(), detail::getI64Array(getKernelShape()),
-      detail::getI64Array(getStrides()), detail::getI64Array(getPads()),
-      detail::getI64Array(getDilations()), getCeilMode(),
-      [&]() { return this->emitOpError(); });
-  if (failed(shape))
-    return failure();
-  reifiedReturnShapes.assign(getNumResults(), *shape);
-  return success();
-}
-
-//===----------------------------------------------------------------------===//
 // ResizeOp
 //===----------------------------------------------------------------------===//
 
@@ -190,20 +170,22 @@ LogicalResult MultiHeadAttentionOp::reifyResultShapes(
 }
 
 //===----------------------------------------------------------------------===//
-// CausalConvWithStateOp
+// PoolOp
 //===----------------------------------------------------------------------===//
 
-LogicalResult CausalConvWithStateOp::reifyResultShapes(
-    OpBuilder &b, ReifiedRankedShapedTypeDims &reifiedReturnShapes) {
-  if (getNumResults() != 2)
+LogicalResult
+PoolOp::reifyResultShapes(OpBuilder &b,
+                          ReifiedRankedShapedTypeDims &reifiedReturnShapes) {
+  if (getNumResults() < 1 || getNumResults() > 2)
     return failure();
-  FailureOr<ReifiedRankedShapedTypeDims> shapes =
-      mlir::hip::reifyCausalConvWithStateOutputShapes(
-          b, getLoc(), getInput(), getWeight(), getBias(), getPastState(),
-          getNdim(), [&]() { return this->emitOpError(); });
-  if (failed(shapes))
+  FailureOr<SmallVector<OpFoldResult>> shape = mlir::hip::reifyPoolResultShape(
+      b, getLoc(), getInput(), detail::getI64Array(getKernelShape()),
+      detail::getI64Array(getStrides()), detail::getI64Array(getPads()),
+      detail::getI64Array(getDilations()), getCeilMode(),
+      [&]() { return this->emitOpError(); });
+  if (failed(shape))
     return failure();
-  reifiedReturnShapes = std::move(*shapes);
+  reifiedReturnShapes.assign(getNumResults(), *shape);
   return success();
 }
 
@@ -294,54 +276,21 @@ LogicalResult LinearAttentionOp::reifyResultShapes(
 }
 
 //===----------------------------------------------------------------------===//
-// RmsNormOp
-//
-// Result shape == input data tensor's shape (per-element normalization;
-// `$scale` broadcasts over leading dims and does not contribute extents).
-//
-// Before:
-//   %y = hip.rms_norm(%ctx) ins(%x, %scale : tensor<?x?x4096xf16>,
-//                                            tensor<4096xf16>)
-//                            outs(%out : tensor<?x?x?xf16>)
-//                            : tensor<?x?x?xf16>
-// After (reified result shape):
-//   dim 0 (dynamic) -> %d0 = tensor.dim %x, %c0
-//   dim 1 (dynamic) -> %d1 = tensor.dim %x, %c1
-//   dim 2 (static)  -> 4096 : index
+// CausalConvWithStateOp
 //===----------------------------------------------------------------------===//
 
-LogicalResult
-RmsNormOp::reifyResultShapes(OpBuilder &b,
-                             ReifiedRankedShapedTypeDims &reifiedReturnShapes) {
-  return mlir::hip::reifyElementwiseSameShapeFor(
-      b, getLoc(), getInput(), getOperation(), reifiedReturnShapes);
-}
-
-//===----------------------------------------------------------------------===//
-// QMoEOp
-//
-// Result shape == input data tensor's shape. Top-k expert routing happens
-// inside the kernel and produces per-token outputs that are accumulated
-// back into the original token slot — output rank/extents match `$input`.
-// Verified against `lib/Runtime/real/qmoe.cpp`'s output buffer sizing
-// (num_tokens * hidden_size * elem_size).
-//
-// Before:
-//   %y = hip.qmoe(%ctx) ins(%x, %router, %fc1w, ... :
-//                            tensor<?x?x2880xf16>, ...)
-//                       outs(%out : tensor<?x?x?xf16>)
-//                       : tensor<?x?x?xf16>
-// After (reified result shape):
-//   dim 0 (dynamic) -> %d0 = tensor.dim %x, %c0
-//   dim 1 (dynamic) -> %d1 = tensor.dim %x, %c1
-//   dim 2 (static)  -> 2880 : index
-//===----------------------------------------------------------------------===//
-
-LogicalResult
-QMoEOp::reifyResultShapes(OpBuilder &b,
-                          ReifiedRankedShapedTypeDims &reifiedReturnShapes) {
-  return mlir::hip::reifyElementwiseSameShapeFor(
-      b, getLoc(), getInput(), getOperation(), reifiedReturnShapes);
+LogicalResult CausalConvWithStateOp::reifyResultShapes(
+    OpBuilder &b, ReifiedRankedShapedTypeDims &reifiedReturnShapes) {
+  if (getNumResults() != 2)
+    return failure();
+  FailureOr<ReifiedRankedShapedTypeDims> shapes =
+      mlir::hip::reifyCausalConvWithStateOutputShapes(
+          b, getLoc(), getInput(), getWeight(), getBias(), getPastState(),
+          getNdim(), [&]() { return this->emitOpError(); });
+  if (failed(shapes))
+    return failure();
+  reifiedReturnShapes = std::move(*shapes);
+  return success();
 }
 
 //===----------------------------------------------------------------------===//
@@ -473,12 +422,12 @@ GemmOp::reifyResultShapes(OpBuilder &b,
 //   dim 0 -> 6 : index    (3 + pads[0]=1 + pads[2]=1)
 //   dim 1 -> 8 : index    (4 + pads[1]=2 + pads[3]=2)
 //
-// Before (slice, non-foldable starts -> outs-lift fallback):
-//   %p = hip.slice(%ctx) ins(%data, %starts, %ends : ...)
-//        outs(%out : tensor<?x4xf32>) : tensor<?x4xf32>
-// After (reified result shape — outs-lift via HipDpsOp default, no IR bloat):
-//   dim 0 -> tensor.dim %out, %c0   (passes through from outs)
-//   dim 1 -> 4 : index              (static dim of `outs`)
+// Before (slice, controls already normalized by conversion):
+//   %p = hip.slice(%ctx) ins(%data : ...) extents(%e0, %e1 : index, index)
+//        outs(%out : tensor<?x?xf32>) : tensor<?x?xf32>
+// After (reified result shape):
+//   dim 0 -> %e0
+//   dim 1 -> %e1
 //===----------------------------------------------------------------------===//
 
 LogicalResult TransposeOp::reifyResultShapes(
@@ -687,16 +636,13 @@ LogicalResult GatherNDOp::reifyResultShapes(
   return success();
 }
 
-// Per-op Tier-1 thunks for pad / tile / expand / slice / range. Each
-// calls its dedicated `reify*Shape` helper (HipShapeUtils.cpp); on
-// failure it falls back to the shared `HipDpsOp::reifyResultShapes`
-// default body in `HipDpsOpInterface.cpp`, which walks `getDpsInits()`
-// and lifts each init's runtime shape via `tensor::getMixedSizes` /
-// `memref::getMixedSizes`. The fallback dispatches through the
-// `HipDpsOp` interface concept and resolves to the default body (these
-// ops override only `ReifyRankedShapedTypeOpInterface::reifyResultShapes`
-// — the body of THIS function — and do not override the `HipDpsOp`
-// interface method, so the call below does not recurse).
+// Pad, Tile, Expand, and Range call their dedicated `reify*Shape` helpers; on
+// payload-dependent failure they use their reviewed `HipDpsOp` destination
+// fallback. The dispatch resolves to the interface default and does not
+// recurse. Slice is intentionally different: conversion has already normalized
+// every control and supplied one exact extent per rank dimension, so its
+// reifier returns only those operands and has no destination or payload
+// fallback.
 LogicalResult
 PadOp::reifyResultShapes(OpBuilder &b,
                          ReifiedRankedShapedTypeDims &reifiedReturnShapes) {

@@ -4,7 +4,7 @@ Licensed under the MIT License.
 -->
 # HIP dialect shape inference
 
-**Date:** 2026-07-24
+**Date:** 2026-07-28
 **Document Type:** Design
 **Status:** Implemented
 **Related:** [unranked-tensor-handling.md](unranked-tensor-handling.md), [pool-allocs-memory-planning.md](pool-allocs-memory-planning.md), [output-allocator-design.md](output-allocator-design.md), [compiler-runtime-contract.md](compiler-runtime-contract.md), [pipeline_pass_menu.md](../pipeline_pass_menu.md)
@@ -125,7 +125,7 @@ This gives two related but distinct jobs:
 | `InferShapedTypeOpInterface` | Not used as the primary HIP DPS contract |
 | `HipDpsOpInterface` | Dialect marker interface extending `DestinationStyleOpInterface`; owns the shared default reification body |
 
-`HipDpsOpInterface` is a generated MLIR `OpInterface`, but it is not a replacement for the standard InferType/Reify contracts. It marks HIP DPS compute operations and provides their shared default reification behavior. In tensor mode it walks `DestinationStyleOpInterface::getDpsInits()` and returns each destination's mixed sizes through `tensor::getMixedSizes`, exactly one vector per SSA result. In memref mode there are no SSA results, so it succeeds with an empty list.
+`HipDpsOpInterface` is a generated MLIR `OpInterface`, but it is not a replacement for the standard InferType/Reify contracts. It marks HIP DPS compute operations and provides their shared default reification behavior: walk `DestinationStyleOpInterface::getDpsInits()` and return each destination's mixed sizes through `tensor::getMixedSizes` or `memref::getMixedSizes`.
 
 Operations whose shape contract is more specific than "result shape equals destination shape" opt out of the default and provide a dedicated reification implementation.
 
@@ -145,17 +145,21 @@ independent booleans or injected function-body parameters:
 Families use typed TableGen `code` fragments only for their forwarding methods.
 The shape rules and validation remain in `HipShapeUtils` C++ helpers, while
 semantic long-tail operations keep handwritten reification methods.
-`Hip_DpsOp_Broadcast` and `Hip_DpsOp_Reduction` also generate fixed verifier
-bodies that compose
-`verifyDpsComputeOp`, so tensor/memref uniformity and tensor result-to-init type
-parity are checked before semantic shape rules. Broadcast uses the same pure
-NumPy rule as reification and destination construction. Reduction requires a
-structurally-proven constant axes source in tensor and memref form. Runtime
-axes are rejected regardless of result type.
+`Hip_DpsOp_SameShape` shares named-source reification across operation families
+without per-op C++ implementations. The same-shape base
+accepts independent source and output accessor stems (`input`/`output`,
+`x`/`y`, `data`/`output`), infers the result type from the DPS init, and emits a
+verifier that checks the structural DPS contract before the named source.
+Leaves with existing verifiers call the same shared verifier helper after
+preserving their structural and op-specific checks.
 
-The `SameShape`, `Semantic`, `Payload`, and `OutsAuthoritative` wrappers name
-reviewed contract categories without requiring the exhaustive inventory audit
-to be enabled while feature migrations are still in progress.
+The broadcast and reduction bases also generate their verifier bodies. Both
+compose `verifyDpsComputeOp`, so tensor/memref uniformity and tensor
+result-to-init type parity are checked before semantic shape rules. Broadcast
+uses the same pure NumPy rule as reification and destination construction.
+Reduction requires a structurally-proven constant axes source in tensor and
+memref form and validates the exact output shape. Runtime axes are rejected
+regardless of result type.
 
 Multi-result and specialized operations may keep inferred result construction disabled when a single generated body cannot describe all results.
 
@@ -174,24 +178,24 @@ Choose the smallest mechanism that matches the operation's semantics:
 | GatherElements | `Hip_DpsOp_SameShape` with `indices` as its named source |
 | GatherBlockQuantized | Shared logical-dequantized Gather rule; packed int4 expands the surviving quantize axis |
 | OneHot, Compress, TopK | Dedicated reification thunks |
-| Pad | Exact affine input-dimension arithmetic for constant/stamped pads; runtime pads use converter readback and reify from outs |
+| Pad | Exact affine input-dimension arithmetic for dense carrier pads; runtime pads use converter readback and reify from outs |
 | Slice | Shared static/SSA normalization; runtime i32/i64 controls use one grouped readback and exact extents |
 | Expand | Pure constant inference; grouped readback and checked destination construction for runtime targets |
 | Range | Constant controls fold exactly; runtime controls use one grouped readback and a checked result count |
 | Tile | Constant repeats use exact mixed shape arithmetic; runtime repeats use one bulk synchronized readback and reify from that exact init |
-| MatMul/Gemm/MatMulNBits | Dedicated shape logic based on operand dimensions and attributes |
-| LayerNormalization | Y equals input; Mean/InvStdDev use keepdims reduction shape over `[axis, rank)` |
-| LinearAttention | Shared output/state formula used by converter, reification, and verifier |
-| SkipSimplifiedLayerNormalization | Output and optional residual sum equal input; training stats rejected |
-| GroupQueryAttention | Semantic query/head mapping plus `max(past capacity, total_seq_len)` or logical length alone without past; unsupported position/QK/softcap forms rejected before shape IR |
-| MultiHeadAttention | Default rank-3 fp16 Q/K/V result equals query; optional/cache forms route to GQA or are rejected |
+| MatMul/Gemm | Shared operand-based helpers used by conversion and reification |
+| MatMulNBits | Shared pure rule based on A and N, reused by reify, conversion, and verification |
 | Forward Conv (rank-3 converter/rank-4 HIP op) | Shared signed-floor spatial-window formula used by converter, reification, and verifier |
 | Window Pool (spatial rank 1..3) | Shared signed floor/ceil spatial-window formula; optional indices reuse the values shape |
 | Rank-4 NCHW ConvTranspose | Shared ONNX formula used by converter, reification, and verifier |
-| GlobalPool | N/C from input and unit spatial extents, shared by converter, reification, and verifier |
+| LayerNormalization | Y equals input; Mean/InvStdDev use keepdims reduction shape over `[axis, rank)` |
+| LinearAttention | Shared output/state formula used by converter, reification, and verifier |
 | CausalConvWithState | Runtime-supported 1D output/state formulas from input and depthwise kernel |
+| SkipSimplifiedLayerNormalization | Output and optional residual sum equal input; training stats rejected |
+| GroupQueryAttention | Semantic query/head mapping plus `max(past capacity, total_seq_len)` or logical length alone without past; verifier covers structural/rank/head and statically decidable cache compatibility without reading payload lengths |
+| MultiHeadAttention | Default rank-3 fp16 Q/K/V result equals query; optional/cache forms route to GQA or are rejected |
 | Resize | N/C from input plus static spatial extents from the imported output template |
-| Runtime-dependent count, such as NonZero or Compress | DPS-init shape; unresolved dimensions remain dynamic |
+| Runtime-dependent count, such as NonZero | DPS-init shape; unresolved dimensions remain dynamic |
 
 Expand is the payload-aware exception in that row. A constant target validates
 through `inferExpandShape`. A runtime target is copied once with
@@ -226,6 +230,21 @@ Frontend-neutral destination construction lives in
 `tensor.empty` creation, broadcast destination construction, and HIP context
 lookup. `OnnxToHipUtils` retains only ONNX import semantics and wrappers, so a
 future frontend can target HIP without depending on the ONNX conversion layer.
+
+The same-shape inventory guard additionally requires every `same_shape` op to
+use `Hip_DpsOp_SameShape`. Converter destinations that need to materialize this
+contract use
+`createSameShapeEmptyTensor`, so dynamic extents and static compatibility come
+from the same named source as reification and verification.
+
+Every HIP compute DPS op has one reviewed contract category in
+[hip-shape-contract-inventory.md](hip-shape-contract-inventory.md). TableGen's
+`hipShapeContract` field is source-level inventory metadata (not emitted IR).
+The audit resolves the actual `DestinationStyleOpInterface` trait, inventories
+`hip.if` separately as control-flow DPS, and rejects both unclassified compute
+DPS and incorrectly labeled non-DPS infrastructure. It also scans handwritten
+reifiers and verifiers so a semantic op cannot hide a destination-shape
+fallback outside generated TableGen definitions.
 
 Pure descriptor transformations such as Reshape, Squeeze, and Unsqueeze
 generally lower to standard tensor operations rather than HIP DPS compute
@@ -304,14 +323,23 @@ Reification is per result: `reifyResultShapes` returns one shape vector for ever
 
 ### Shared converter/reification shape helpers
 
-Converter destination construction and result reification are two views of one
-shape rule. `HipShapeUtils` therefore separates pure `infer*` helpers, which
-validate static shapes without a builder, from `reify*` helpers, which may
-materialize index SSA only after validation succeeds.
+Converter destination construction and operation reification must not
+independently implement the same shape category. Broadcast, Gemm, MatMul,
+reductions, Conv, and Pool use helpers in `HipShapeUtils` that return
+`FailureOr<SmallVector<OpFoldResult>>`. The `FailureOr` is required because a
+valid rank-zero result has a successful empty shape.
 
-A reifier must validate every precondition before touching the builder.
-Failure must leave the IR unchanged, including when the valid result shape is
-rank zero; `FailureOr` distinguishes that empty success from failure.
+`HipShapeUtils` splits each category into a pure `infer*` function of static
+shapes and a `reify*` function that may materialize index SSA. Every `reify*`
+helper validates its preconditions through the matching `infer*` function
+**before** it touches the builder, so a failure never leaves stray dimension ops
+behind. Both the pattern-rewrite contract and
+`ReifyRankedShapedTypeOpInterface` require the IR to be unchanged when a
+rewrite or reification reports failure; upstream's
+`ResolveShapedTypeResultDims` erases such stray ops explicitly, and this
+codebase avoids creating them in the first place. Emitting IR is therefore the
+last thing a helper does.
+
 Conversion-side destination builders in `HipConversionUtils.cpp` validate
 through the same pure shape rule and check imported static result metadata
 before creating `tensor.empty`. Exact dynamic destination sizing is activated
@@ -321,10 +349,26 @@ on either side is compatible, while unequal static extents are contradictions.
 Only after every fallible static check succeeds may reification emit dimension
 SSA and destination builders create the destination.
 
-Common DPS verification is similarly centralized in `verifyDpsComputeOp`. It
-checks ranked tensor/memref uniformity, destination count, result count, and
-tensor result/init type equality before a category-specific verifier examines
-shape semantics.
+The same split gives targeted operation verifiers a shape rule to check against.
+MatMul and Gemm use `verifyHipOpShape` with their `infer*` helper, so their
+`outs` shape, converter destination, and `reifyResultShapes` are all held to one
+shape function. Broadcast and reduction ops likewise use generated static
+verifiers backed by their shared converter/reification rules:
+
+```c++
+LogicalResult MatmulOp::verify() {
+  // ... DPS contract first ...
+  return verifyHipOpShape(*this, [&] {
+    return inferMatmulShape(aShape, bShape,
+                            [&] { return this->emitOpError(); });
+  });
+}
+```
+
+Only the `infer*` helpers are public. The dimension mappings and static
+broadcast folds they are built from stay internal to the category
+`HipShapeUtils*.cpp` implementation files, so the header exposes shape *rules*
+rather than the machinery behind them.
 
 Broadcast dimensions are right-aligned. Static 1 yields to the other side;
 equal non-unit static dimensions agree; dynamic/static-non-1 tightens to the
@@ -336,9 +380,20 @@ static extent under the ONNX input contract. Two dynamic dimensions emit:
 ```
 
 Do not replace this with an integer maximum: broadcasting dimensions 0 and 1
-produces 0, not 1. Variadic Max/Min share one
-`lowerVariadicBroadcastChain` helper that derives every pairwise intermediate
-type from this shared broadcast shape.
+produces 0, not 1.
+
+ONNX conversion keeps the imported ranked result type and uses the shared
+`OpFoldResult`s only to populate `tensor.empty` dynamic-size operands. When a
+reified dimension is constant but the imported dimension is dynamic, the
+converter materializes a constant index size. `--hip-infer-shapes` remains the
+single owner of later type narrowing, destination rebuilding, and cast
+barriers.
+
+Variadic Max/Min share one `lowerVariadicBroadcastChain` helper that derives
+every pairwise intermediate type from the shared broadcast shape. Gemm derives
+M/N from A/B with transpose-aware indices and validates optional C without using
+C as an extent source. MatMul broadcasts only the leading batch slices, then
+appends M from A[-2] and N from B[-1].
 
 GatherND accepts only i64 indices at the HIP boundary. Its runtime call carries
 no index-width argument, and the custom kernel reads the indices pointer as
@@ -473,6 +528,15 @@ unpaired scales are rejected. Quantized execution additionally requires the
 runtime fused path (RDNA, causal fp16, supported decode geometry, head size 64
 or 128, and no incompatible bias/window/sink combination); dynamic conditions
 that cannot be proved by the compiler are checked by the wrapper.
+
+Resize is semantic rather than payload-dependent at the HIP level. ONNX
+`sizes`/`scales` have already been resolved by the importer and are not operands
+of `hip.resize`; the runtime recovers each scale from the input/output
+descriptors. The shared rule therefore takes N/C from the input and the spatial
+extents from the imported output type, requiring every spatial extent to be
+static. A dynamic input N/C extent requires a dynamic output template extent;
+a static input extent may refine a dynamic template. This deliberately does not
+claim dynamic spatial support without carrying the payload.
 
 The default `hip.multi_head_attention` rule matches its implemented runtime
 path, not the full Microsoft schema: Q/K/V are separate rank-3 fp16 tensors,
@@ -700,10 +764,9 @@ duplicates the payload readback.
 Slice, Pad, Tile, and Expand converters follow a pure-before-materialize
 contract. Structural validation, static inference, and imported-result
 compatibility complete before any `tensor.dim`, arithmetic, readback, or
-`tensor.empty` is emitted. An imported dynamic dimension may remain dynamic or
-be refined by a proven static extent. An imported static dimension requires an
-equal static inferred extent; unknown inference never inherits an importer
-constraint. A failed pattern therefore leaves the IR unchanged.
+`tensor.empty` is emitted. Imported and inferred dimensions are compatible when
+either side is dynamic; only unequal static extents contradict. A failed
+pattern therefore leaves the IR unchanged.
 
 Resize is semantic rather than payload-dependent at the HIP level. ONNX
 `sizes`/`scales` have already been resolved by the importer and are not operands
@@ -762,8 +825,22 @@ Primary regression coverage:
 | `test/lit/Dialect/hip-gather-block-quantized-shape-verifier.mlir` | GatherBlockQuantized logical shape and runtime-contract validation |
 | `test/lit/Dialect/hip-resize-reify-shapes.mlir` | Dynamic N/C and static spatial Resize reification |
 | `test/lit/Dialect/hip-resize-shape-verifier.mlir` | Resize semantic destination validation |
+| `test/lit/Dialect/hip-gemm-reify-shapes.mlir` | Transpose-aware Gemm M/N reification |
 | `test/lit/Dialect/hip-matmul-reify-shapes.mlir` | Per-op reification through `--resolve-shaped-type-result-dims` |
-| `test/lit/Dialect/hip-matmul-shape-verifier.mlir` | Static MatMul shape validation |
+| `test/lit/Dialect/hip-matmul-shape-verifier.mlir` | Static MatMul shape validation, including accepted dynamic batch layouts and rejected partial per-axis broadcast |
+| `test/lit/Dialect/hip-conv-reify-shapes.mlir` | Conv dynamic spatial signed-floor reification |
+| `test/lit/Dialect/hip-conv-shape-verifier.mlir` | Conv rank/channel/kernel and destination-shape validation |
+| `test/lit/Dialect/hip-pool-reify-shapes.mlir` | Pool floor/ceil reification and shared values/indices extents |
+| `test/lit/Dialect/hip-pool-shape-verifier.mlir` | Pool mode/type/output-count and destination-shape validation |
+| `test/lit/Dialect/hip-causal-conv-reify-shapes.mlir` | CausalConv output and dynamic `weight.K-1` state reification |
+| `test/lit/Dialect/hip-causal-conv-shape-verifier.mlir` | CausalConv 1D layout, state, dtype, and attribute validation |
+| `test/lit/Dialect/hip-skip-rms-norm-reify-shapes.mlir` | One/two-output Skip RMS Norm input-shape reification |
+| `test/lit/Dialect/hip-skip-rms-norm-shape-verifier.mlir` | Skip RMS Norm input/gamma/bias/output/type contracts |
+| `test/lit/Conversion/onnx-to-hip/test_conv.mlir` | Conv converter destination shape and omitted-kernel derivation |
+| `test/lit/Conversion/onnx-to-hip/test_pool.mlir` | Pool converter dynamic floor/ceil destination formulas |
+| `test/lit/Conversion/onnx-to-hip/test_causal_conv_with_state.mlir` | CausalConv destinations including dynamic kernel state length |
+| `test/lit/Conversion/onnx-to-hip/test_skip_rms_norm.mlir` | Skip RMS Norm inference output-slot combinations |
+| `test/lit/Conversion/hip-to-llvm/test_matmul.mlir` | Per-operand batch counts and strides: compile-time 0 / matrix size, dynamic count comparison, and the runtime-validation ABI |
 | `test/lit/Conversion/onnx-to-hip/test_reduce_sum.mlir` | Reduction destinations, including the non-positional `keepdims = 0` dimension mapping |
 | `test/lit/Conversion/onnx-to-hip/test_reduce_runtime_axes_invalid.mlir` | Conversion-time rejection of all runtime axes and non-contiguous constant axes |
 | `test/lit/Conversion/onnx-to-hip/test_payload_failure_atomicity.mlir` | Failed payload rewrites leave no destination/readback arithmetic |
@@ -777,6 +854,7 @@ positive/negative extreme-step extent arithmetic without a GPU.
 ## Current limitations
 
 - ONNX MatMul rank-1 operands require promotion to rank 2 before constructing `hip.matmul`; the runtime and current verifier require rank at least 2.
+- MatMul supports whole-matrix batch broadcast and one-matrix-per-output-batch operands, including dynamic batch extents. Static partial per-axis broadcast is rejected during compilation; a dynamically concealed partial layout returns a recoverable runtime error.
 - Runtime reduction axes and non-contiguous constant axis sets are unsupported by the current flattened-span kernel ABI.
 - Converter migration to inferred-type builders is incremental; explicit result-type builders remain supported.
 - A future multi-result operation that needs custom `InferTypeOpInterface` logic may require a dedicated result-type inference implementation file.

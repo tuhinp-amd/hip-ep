@@ -4,12 +4,14 @@
  */
 
 #include "hip/Dialect/IR/HipDialect.h"
+#include "HipShapeUtilsInternal.h"
 #include "hip/Dialect/IR/HipGqaSupport.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/MathExtras.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
@@ -18,7 +20,6 @@
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/SymbolTable.h"
 
-#include "HipShapeUtilsInternal.h"
 #include "hip/Dialect/IR/HipShapeUtils.h"
 
 #include <limits>
@@ -858,6 +859,25 @@ void ConvTransposeOp::getEffects(
   emitDpsMemoryEffects(getDpsInputOperands(), getDpsInitsMutable(), effects);
 }
 
+//===----------------------------------------------------------------------===//
+// HipblasltMatmulOp: ins(A, B), outs(C)
+//===----------------------------------------------------------------------===//
+
+//===----------------------------------------------------------------------===//
+// MatmulOp: ins(A, B), outs(output)
+//===----------------------------------------------------------------------===//
+
+MutableOperandRange MatmulOp::getDpsInitsMutable() {
+  // 0=ctx, 1=A, 2=B, 3=output
+  return getOutputMutable();
+}
+
+void MatmulOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
+  emitDpsMemoryEffects(getDpsInputOperands(), getDpsInitsMutable(), effects);
+}
+
 LogicalResult ConvTransposeOp::verify() {
   SmallVector<Value> dataOperands = {getInput(), getWeights()};
   if (getBias())
@@ -889,25 +909,6 @@ LogicalResult ConvTransposeOp::verify() {
       return emitOpError("bias length must match output channels");
   }
   return success();
-}
-
-//===----------------------------------------------------------------------===//
-// HipblasltMatmulOp: ins(A, B), outs(C)
-//===----------------------------------------------------------------------===//
-
-//===----------------------------------------------------------------------===//
-// MatmulOp: ins(A, B), outs(output)
-//===----------------------------------------------------------------------===//
-
-MutableOperandRange MatmulOp::getDpsInitsMutable() {
-  // 0=ctx, 1=A, 2=B, 3=output
-  return getOutputMutable();
-}
-
-void MatmulOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
-        &effects) {
-  emitDpsMemoryEffects(getDpsInputOperands(), getDpsInitsMutable(), effects);
 }
 
 LogicalResult MatmulOp::verify() {
@@ -948,8 +949,10 @@ void RmsNormOp::getEffects(
 }
 
 LogicalResult RmsNormOp::verify() {
-  return verifyDpsComputeOp(*this, {getInput(), getScale(), getOutput()},
-                            /*numInits=*/1);
+  if (failed(verifyDpsComputeOp(*this, {getInput(), getScale(), getOutput()},
+                                /*numInits=*/1)))
+    return failure();
+  return mlir::hip::verifySameShapeDpsOp(*this, getInput());
 }
 
 //===----------------------------------------------------------------------===//
@@ -1224,13 +1227,13 @@ LogicalResult MiopenSoftmaxOp::verify() {
   if (failed(
           verifyDpsComputeOp(*this, {getInput(), getOutput()}, /*numInits=*/1)))
     return failure();
+  if (failed(mlir::hip::verifySameShapeDpsOp(*this, getInput())))
+    return failure();
 
   auto inputType = cast<ShapedType>(getInput().getType());
   auto outputType = cast<ShapedType>(getOutput().getType());
   if (inputType.getRank() == 0)
     return emitOpError("requires positive-rank input and output");
-  if (inputType.getRank() != outputType.getRank())
-    return emitOpError("input and output ranks must match");
 
   Type elementType = inputType.getElementType();
   if (outputType.getElementType() != elementType)
@@ -1238,15 +1241,6 @@ LogicalResult MiopenSoftmaxOp::verify() {
   if (!elementType.isF16() && !elementType.isBF16() && !elementType.isF32())
     return emitOpError("unsupported element type ")
            << elementType << "; expected f16, bf16, or f32";
-
-  for (int64_t axis : llvm::seq<int64_t>(0, inputType.getRank())) {
-    int64_t inputExtent = inputType.getDimSize(axis);
-    int64_t outputExtent = outputType.getDimSize(axis);
-    if (!ShapedType::isDynamic(inputExtent) &&
-        !ShapedType::isDynamic(outputExtent) && inputExtent != outputExtent)
-      return emitOpError("input and output dimensions must match at axis ")
-             << axis << ": " << inputExtent << " vs " << outputExtent;
-  }
   return success();
 }
 
@@ -1437,7 +1431,10 @@ void SiluOp::getEffects(
 }
 
 LogicalResult SiluOp::verify() {
-  return verifyDpsComputeOp(*this, {getInput(), getOutput()}, /*numInits=*/1);
+  if (failed(
+          verifyDpsComputeOp(*this, {getInput(), getOutput()}, /*numInits=*/1)))
+    return failure();
+  return mlir::hip::verifySameShapeDpsOp(*this, getInput());
 }
 
 ParseResult SiluOp::parse(OpAsmParser &parser, OperationState &result) {
@@ -2989,6 +2986,19 @@ LogicalResult SliceOp::verify() {
     return emitOpError(
         "starts, steps, and extents must each contain exactly data-rank "
         "entries");
+
+  for (int64_t dim : llvm::seq<int64_t>(rank)) {
+    if (outputType.isDynamicDim(dim))
+      continue;
+    Value extentValue = getExtents()[dim];
+    if (auto cast = extentValue.getDefiningOp<arith::IndexCastOp>())
+      extentValue = cast.getIn();
+    std::optional<int64_t> extent = mlir::getConstantIntValue(extentValue);
+    if (extent && *extent != outputType.getDimSize(dim))
+      return emitOpError("constant exact extent ")
+             << dim << " is " << *extent << " but static output dimension is "
+             << outputType.getDimSize(dim);
+  }
 
   // In tensor mode conversion constructs the exact destination with these same
   // extent SSA values. Static dimensions are encoded by the tensor.empty type;
