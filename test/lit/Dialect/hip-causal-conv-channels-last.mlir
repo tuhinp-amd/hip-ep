@@ -163,6 +163,42 @@ module {
   }
 
   // --------------------------------------------------------------------------
+  // Negative: k=12 is past the custom kernel's 8-tap limit, so this shape can
+  // only run on the channels-first MIOpen path. That path rejects
+  // channels_last outright rather than misreading the buffer, so folding here
+  // would convert a working convolution into a runtime failure.
+  // --------------------------------------------------------------------------
+  func.func @no_fold_when_kernel_too_wide(
+      %ctx: !hip.context,
+      %x: tensor<1x128x64xf16>,
+      %w: tensor<64x1x12xf16>)
+      -> (tensor<1x128x64xf16>, tensor<1x64x11xf16>) {
+    // CHECK-LABEL: func.func @no_fold_when_kernel_too_wide
+    // CHECK: hip.transpose
+    // CHECK-NOT: channels_last
+
+    %e0 = tensor.empty() : tensor<1x64x128xf16>
+    %t0 = hip.transpose(%ctx) ins(%x : tensor<1x128x64xf16>)
+        outs(%e0 : tensor<1x64x128xf16>) {perm = [0, 2, 1]}
+        : tensor<1x64x128xf16>
+
+    %e1 = tensor.empty() : tensor<1x64x128xf16>
+    %e2 = tensor.empty() : tensor<1x64x11xf16>
+    %y, %s = hip.causal_conv_with_state(%ctx)
+        ins(%t0, %w : tensor<1x64x128xf16>, tensor<64x1x12xf16>)
+        outs(%e1, %e2 : tensor<1x64x128xf16>, tensor<1x64x11xf16>)
+        {ndim = 1 : i64}
+        : tensor<1x64x128xf16>, tensor<1x64x11xf16>
+
+    %e3 = tensor.empty() : tensor<1x128x64xf16>
+    %z = hip.transpose(%ctx) ins(%y : tensor<1x64x128xf16>)
+        outs(%e3 : tensor<1x128x64xf16>) {perm = [0, 2, 1]}
+        : tensor<1x128x64xf16>
+
+    return %z, %s : tensor<1x128x64xf16>, tensor<1x64x11xf16>
+  }
+
+  // --------------------------------------------------------------------------
   // Negative: already folded. A pattern that re-matched its own output would
   // rewrite forever, so the canonicalizer completing at all is the assertion
   // here. The transposes stay because this IR is deliberately inconsistent --

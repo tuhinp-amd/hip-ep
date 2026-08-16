@@ -55,6 +55,34 @@ bool isLastTwoAxisSwap(TransposeOp transpose) {
   return true;
 }
 
+/// Whether the channels-last custom kernel will actually accept this shape.
+///
+/// Only that kernel can read (B, L, C); the MIOpen fallback behind it is
+/// channels-first and refuses the attribute rather than misreading the buffer.
+/// So folding a shape outside the kernel's envelope would turn a working
+/// convolution into a hard runtime failure. Mirrors the envelope in
+/// wrap_causal_conv_with_state, and reads the kernel width the way
+/// CausalConvWithStateLowering does: the product of the weight dims from 2 on.
+bool fastPathAcceptsShape(CausalConvWithStateOp conv) {
+  auto weightType = dyn_cast<RankedTensorType>(conv.getWeight().getType());
+  if (!weightType || weightType.getRank() < 3)
+    return false;
+  int64_t kernelSize = 1;
+  for (int64_t i : llvm::seq<int64_t>(2, weightType.getRank())) {
+    if (weightType.isDynamicDim(i))
+      return false; // unknowable here, so leave the Transposes in place
+    kernelSize *= weightType.getDimSize(i);
+  }
+  if (kernelSize < 1 || kernelSize > 8)
+    return false;
+
+  auto inputType = dyn_cast<RankedTensorType>(conv.getInput().getType());
+  if (!inputType)
+    return false;
+  unsigned bytes = inputType.getElementType().getIntOrFloatBitWidth() / 8;
+  return bytes == 2 || bytes == 4;
+}
+
 /// tensor.empty for a DPS init, taking any dynamic extent from `source`. The
 /// caller guarantees `source` has the same shape as `type`, so extents align
 /// positionally.
@@ -86,6 +114,10 @@ struct FoldTransposePairIntoChannelsLast
     // producer/consumer chain below is not expressible.
     if (conv->getNumResults() != 2)
       return rewriter.notifyMatchFailure(conv, "not in tensor form");
+
+    if (!fastPathAcceptsShape(conv))
+      return rewriter.notifyMatchFailure(
+          conv, "outside the channels-last kernel's supported envelope");
 
     auto leading = conv.getInput().getDefiningOp<TransposeOp>();
     if (!leading || !isLastTwoAxisSwap(leading))
