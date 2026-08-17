@@ -17,7 +17,8 @@
 // not actually require. On Qwen3.6-35B-A3B each one moves 65 MB per layer and
 // the pair together costs more than the convolution between them, across all 30
 // linear-attention layers. This pattern rewrites the triple to a single
-// convolution with `channels_last` set, which reads and writes [B,L,C] directly.
+// convolution with `channels_last` set, which reads and writes [B,L,C]
+// directly.
 //
 // Only input and output are permuted. The carry state is [B, C, k-1] under both
 // layouts, so past_state and present_state are forwarded untouched -- the fold
@@ -121,29 +122,35 @@ struct FoldTransposePairIntoChannelsLast
 
     auto leading = conv.getInput().getDefiningOp<TransposeOp>();
     if (!leading || !isLastTwoAxisSwap(leading))
-      return rewriter.notifyMatchFailure(conv, "input is not a [0,2,1] transpose");
+      return rewriter.notifyMatchFailure(conv,
+                                         "input is not a [0,2,1] transpose");
 
     // The leading transpose must die with the fold. If its result is read
     // anywhere else the transpose still runs, and rewriting the convolution
     // then buys a layout change without removing the traffic that motivated it.
     if (!leading->getResult(0).hasOneUse())
-      return rewriter.notifyMatchFailure(leading, "transpose result has other readers");
+      return rewriter.notifyMatchFailure(leading,
+                                         "transpose result has other readers");
 
     // Same on the way out: the convolution's output must feed exactly one
     // transpose back to channels-last, and feed it as data rather than as that
     // transpose's own destination buffer.
     Value convOutput = conv->getResult(0);
     if (!convOutput.hasOneUse())
-      return rewriter.notifyMatchFailure(conv, "output has more than one reader");
+      return rewriter.notifyMatchFailure(conv,
+                                         "output has more than one reader");
     auto trailing = dyn_cast<TransposeOp>(*convOutput.getUsers().begin());
     if (!trailing || !isLastTwoAxisSwap(trailing))
-      return rewriter.notifyMatchFailure(conv, "output is not consumed by a [0,2,1] transpose");
+      return rewriter.notifyMatchFailure(
+          conv, "output is not consumed by a [0,2,1] transpose");
     if (trailing.getInput() != convOutput)
-      return rewriter.notifyMatchFailure(trailing, "convolution output is the transpose destination");
+      return rewriter.notifyMatchFailure(
+          trailing, "convolution output is the transpose destination");
 
     Value nlcInput = leading.getInput();
     auto nlcInputType = dyn_cast<RankedTensorType>(nlcInput.getType());
-    auto nlcOutputType = dyn_cast<RankedTensorType>(trailing->getResult(0).getType());
+    auto nlcOutputType =
+        dyn_cast<RankedTensorType>(trailing->getResult(0).getType());
     if (!nlcInputType || !nlcOutputType)
       return rewriter.notifyMatchFailure(conv, "unranked operands");
 
@@ -153,7 +160,8 @@ struct FoldTransposePairIntoChannelsLast
     // reinterpret the buffer.
     if (nlcInputType.getShape() != nlcOutputType.getShape() ||
         nlcInputType.getElementType() != nlcOutputType.getElementType())
-      return rewriter.notifyMatchFailure(conv, "transposes do not compose to the identity");
+      return rewriter.notifyMatchFailure(
+          conv, "transposes do not compose to the identity");
 
     // A fresh init rather than the trailing transpose's: that one is defined
     // after this convolution, so reusing it here would not dominate its use.

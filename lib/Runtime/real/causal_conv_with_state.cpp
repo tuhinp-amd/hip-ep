@@ -202,15 +202,12 @@ template <typename T> static inline T silu(T x) {
   return x / (static_cast<T>(1) + std::exp(-x));
 }
 
-int wrap_causal_conv_with_state(RuntimeState *state, int op_state_slot,
-                                const void *input, const void *weight,
-                                const void *bias, const void *past_state,
-                                void *output, void *present_state,
-                                int64_t batch_size, int64_t channels,
-                                int64_t seq_len, int64_t kernel_size,
-                                int64_t ndim, int64_t activation,
-                                int64_t element_size_bytes,
-                                int64_t channels_last) {
+int wrap_causal_conv_with_state(
+    RuntimeState *state, int op_state_slot, const void *input,
+    const void *weight, const void *bias, const void *past_state, void *output,
+    void *present_state, int64_t batch_size, int64_t channels, int64_t seq_len,
+    int64_t kernel_size, int64_t ndim, int64_t activation,
+    int64_t element_size_bytes, int64_t channels_last) {
   // ---- Cheap, configuration-level validation FIRST. None of these touch the
   // device, so do them before any allocation or descriptor work to avoid
   // ad-hoc cleanup paths (and to keep the OP_PROFILE scope tight around the
@@ -327,16 +324,15 @@ int wrap_causal_conv_with_state(RuntimeState *state, int op_state_slot,
   if (seq_len > 1 && kernel_size >= 1 && kernel_size <= 8 &&
       (activation == 0 || activation == 1) &&
       (element_size_bytes == 2 || element_size_bytes == 4)) {
-    int rc =
-        channels_last
-            ? hip_causal_conv_prefill_nlc(
-                  stream, input, weight, bias, past_state, output,
-                  present_state, batch_size, channels, seq_len, kernel_size,
-                  activation, element_size_bytes)
-            : hip_causal_conv_prefill(stream, input, weight, bias, past_state,
-                                      output, present_state, batch_size,
-                                      channels, seq_len, kernel_size,
-                                      activation, element_size_bytes);
+    int rc = channels_last
+                 ? hip_causal_conv_prefill_nlc(
+                       stream, input, weight, bias, past_state, output,
+                       present_state, batch_size, channels, seq_len,
+                       kernel_size, activation, element_size_bytes)
+                 : hip_causal_conv_prefill(
+                       stream, input, weight, bias, past_state, output,
+                       present_state, batch_size, channels, seq_len,
+                       kernel_size, activation, element_size_bytes);
     if (rc != 0) {
       fprintf(stderr,
               "wrap_causal_conv_with_state: hip_causal_conv_prefill%s failed "
