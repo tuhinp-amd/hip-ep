@@ -122,6 +122,7 @@ class Hip_DpsOp_Semantic<string mnemonic,
     Hip_DpsOp_WithInfer<mnemonic, outsAccessor, traits> {
   let hipShapeContract = "semantic";
   let hipHasExplicitShapeContract = 1;
+  let hasVerifier = 1;
 }
 
 /// Multi-result semantic operation with handwritten reify and inferred types.
@@ -130,6 +131,7 @@ class Hip_DpsOp_SemanticNoInfer<string mnemonic,
     Hip_DpsOp<mnemonic, traits> {
   let hipShapeContract = "semantic";
   let hipHasExplicitShapeContract = 1;
+  let hasVerifier = 1;
 }
 
 /// Semantic operation whose destination remains authoritative for reification.
@@ -139,6 +141,7 @@ class Hip_DpsOp_SemanticAutoReifyInfer<
     Hip_DpsOp_AutoReifyInfer<mnemonic, outsAccessor, traits> {
   let hipShapeContract = "semantic";
   let hipHasExplicitShapeContract = 1;
+  let hasVerifier = 1;
 }
 
 /// Shape behavior controlled by compile-time or runtime tensor payloads.
@@ -148,6 +151,16 @@ class Hip_DpsOp_Payload<string mnemonic,
     Hip_DpsOp_WithInfer<mnemonic, outsAccessor, traits> {
   let hipShapeContract = "payload";
   let hipHasExplicitShapeContract = 1;
+}
+
+/// Payload-shaped operation with an op-specific handwritten verifier.
+class Hip_DpsOp_PayloadManualVerify<string mnemonic,
+                                    list<Trait> traits = [],
+                                    string outsAccessor = "Output"> :
+    Hip_DpsOp_WithInfer<mnemonic, outsAccessor, traits> {
+  let hipShapeContract = "payload";
+  let hipHasExplicitShapeContract = 1;
+  let hasVerifier = 1;
 }
 
 class Hip_DpsOp_PayloadNoInfer<string mnemonic,
@@ -3836,8 +3849,8 @@ def Hip_PadOp :
 }
 
 def Hip_TileOp :
-    Hip_DpsOp_Payload<"tile", /*traits=*/[],
-                      /*outsAccessor=*/"Output"> {
+    Hip_DpsOp_PayloadManualVerify<"tile", /*traits=*/[],
+                                  /*outsAccessor=*/"Output"> {
   let summary = "Tile a tensor by repeating along each dimension";
   let description = [{
     Constructs a new tensor by repeating `input` along each dimension by the
@@ -3869,7 +3882,6 @@ def Hip_TileOp :
     attr-dict (`:` type($result_tensors)^)?
   }];
 
-  let hasVerifier = 1;
 }
 
 def Hip_ExpandOp :
@@ -4034,9 +4046,9 @@ def Hip_LessOp : Hip_DpsOp_Broadcast<"less", /*operandGetters=*/["Lhs", "Rhs"]> 
 }
 
 def Hip_SliceOp :
-    Hip_DpsOp_Payload<"slice",
-                      /*traits=*/[AttrSizedOperandSegments],
-                      /*outsAccessor=*/"Output"> {
+    Hip_DpsOp_PayloadManualVerify<
+        "slice", /*traits=*/[AttrSizedOperandSegments],
+        /*outsAccessor=*/"Output"> {
   let summary = "Slice a tensor along multiple axes (ONNX Slice fallback)";
   let description = [{
     Native fallback for ONNX Slice after conversion has resolved the complete
@@ -4082,7 +4094,6 @@ def Hip_SliceOp :
     `outs` `(` $output `:` type($output) `)`
     attr-dict (`:` type($result_tensors)^)?
   }];
-  let hasVerifier = 1;
 }
 
 def Hip_GatherNDOp :

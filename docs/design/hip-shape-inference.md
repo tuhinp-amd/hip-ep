@@ -240,11 +240,13 @@ from the same named source as reification and verification.
 Every HIP compute DPS op has one reviewed contract category in
 [hip-shape-contract-inventory.md](hip-shape-contract-inventory.md). TableGen's
 `hipShapeContract` field is source-level inventory metadata (not emitted IR).
-The audit resolves the actual `DestinationStyleOpInterface` trait, inventories
-`hip.if` separately as control-flow DPS, and rejects both unclassified compute
-DPS and incorrectly labeled non-DPS infrastructure. It also scans handwritten
-reifiers and verifiers so a semantic op cannot hide a destination-shape
-fallback outside generated TableGen definitions.
+The audit resolves the actual `DestinationStyleOpInterface` trait and exact
+behavior-family superclass from `llvm-tblgen --dump-json`, inventories `hip.if`
+separately as control-flow DPS, and rejects unclassified compute DPS,
+incorrectly labeled non-DPS infrastructure, and missing family-required
+verifier wiring. ODS-generated declarations plus C++ compilation/linking check
+manual method presence; operation-specific negative LIT fixtures check
+handwritten verifier and reifier behavior.
 
 Pure descriptor transformations such as Reshape, Squeeze, and Unsqueeze
 generally lower to standard tensor operations rather than HIP DPS compute

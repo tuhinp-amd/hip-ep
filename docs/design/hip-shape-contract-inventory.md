@@ -4,7 +4,14 @@ Licensed under the MIT License.
 -->
 # HIP shape contract inventory
 
-This ledger is the reviewed classification for every HIP DPS op. `test/lit/Dialect/hip-shape-contract-inventory.mlir` cross-checks the op and contract columns against TableGen. Status entries are migration work, not separate contract categories. Every leaf must inherit exactly one explicit contract base: `Hip_DpsOp_SameShape`, `Hip_DpsOp_Broadcast`, `Hip_DpsOp_Reduction`, `Hip_DpsOp_Semantic`, `Hip_DpsOp_Payload`, or `Hip_DpsOp_OutsAuthoritative`. The default local build runs the audit and fails when a DPS leaf uses `Hip_DpsOp` directly, mismatches the inventory, or bypasses the required verifier/reify policy.
+This ledger is the reviewed classification for every HIP DPS op.
+`test/lit/Dialect/hip-shape-contract-inventory.mlir` cross-checks the op and
+contract columns against TableGen. Status entries are migration work, not
+separate contract categories. Every leaf must inherit exactly one explicit
+same-shape, broadcast, reduction, semantic, payload, or outs-authoritative
+behavior family. The default local build runs the audit and fails when a DPS
+leaf uses `Hip_DpsOp` directly, selects multiple families, mismatches the
+inventory, or omits verifier wiring required by its family.
 
 The audit resolves the actual TableGen interface traits rather than inferring
 DPS status from `Hip_DpsOp` inheritance. Constant carriers, synchronized
@@ -17,15 +24,14 @@ implement the compute-only `HipDpsOpInterface` reifier contract. Adding a
 compute DPS contract without both interfaces, or leaving any direct
 destination-style HIP op unclassified, fails the audit.
 
-The Python checkers are repository-convention guards, not C++ semantic
-analyzers. They resolve TableGen records exactly, then tokenize the limited C++
-forms used in this tree: direct/static and `OpBuilder::create` empty builders,
-simple `using`/`typedef` aliases, straightforward assignment aliases, and
-destination-rooted mixed-size call chains. Supported forms are fail-closed:
-every occurrence must match its reviewed count, and an unreviewed occurrence
-fails. Arbitrary templates, macros, overload resolution, and general C++ data
-flow remain compiler/code-review responsibilities; the tests must not describe
-the token checkers as proof for those cases.
+The audit consumes `llvm-tblgen --dump-json`: superclass identity, generated
+interface traits, contract metadata, named same-shape sources, and
+`hasVerifier` are checked as structured records. Verifier-bearing families set
+`hasVerifier` in their TableGen base, so ODS emits the verifier declaration and
+dispatch; C++ compilation/linking rejects a missing implementation. Focused
+`--verify-diagnostics` and reification LIT fixtures test semantic behavior.
+The inventory audit deliberately does not infer C++ control or data flow and
+does not claim that every handwritten reifier is free of destination fallback.
 
 | HIP control op | Classification | Destination/result policy |
 |---|---|---|
@@ -126,6 +132,11 @@ making its reviewed policy explicit. `Hip_DpsOp_SameShape` additionally records
 the named source accessor and generates reification plus structural DPS and
 static output verification. No DPS leaf may inherit `Hip_DpsOp` directly or
 retain `unclassified` in TableGen.
+
+Semantic families and the `SameShapeManualVerify` and
+`PayloadManualVerify` variants request verifier generation structurally.
+Their handwritten verifier definitions remain ordinary C++ checked by the
+compiler and by operation-specific negative LIT fixtures.
 
 Every `broadcast` and `reduction` row inherits a generated verifier from its
 parameterized TableGen base. Those verifiers compose the full structural DPS
