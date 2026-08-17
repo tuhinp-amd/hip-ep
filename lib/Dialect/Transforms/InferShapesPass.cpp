@@ -394,8 +394,8 @@ static LogicalResult refineFuncBody(func::FuncOp funcOp, IRRewriter &rewriter) {
 /// verification.
 ///
 /// Returns true iff any signature type was rewritten (arg or result).
-static bool syncBodyFuncSignatureFromVInit(func::FuncOp bodyFunc,
-                                           hip::LoopOp loopOp) {
+static bool syncBodyFuncSignatureFromLoopResult(func::FuncOp bodyFunc,
+                                                hip::LoopOp loopOp) {
   static constexpr unsigned kArgVCarryStart = 3;
   Operation::operand_range vInit = loopOp.getVInit();
   size_t N = vInit.size();
@@ -480,7 +480,7 @@ static LogicalResult refineLoopSignatures(ModuleOp module,
       if (!bodyFunc || bodyFunc.getBody().empty())
         return WalkResult::advance();
 
-      bool bodyChanged = syncBodyFuncSignatureFromVInit(bodyFunc, loopOp);
+      bool bodyChanged = syncBodyFuncSignatureFromLoopResult(bodyFunc, loopOp);
       if (bodyChanged) {
         ++NumLoopSignaturesRefined;
         changed = true;

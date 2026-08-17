@@ -80,7 +80,7 @@ struct TileToHip : public mlir::RewritePattern {
             "unrepresentable");
         return failure();
       }
-      if (!isResultTypeCompatibleWithPayloadShape(resultType, *inferredShape))
+      if (!isResultTypeCompatibleWithInferredShape(resultType, *inferredShape))
         return rewriter.notifyMatchFailure(
             op, "Tile result type contradicts constant repeats");
       if (!hasRepresentableStaticElementCount(*inferredShape)) {

@@ -165,37 +165,19 @@ Multi-result and specialized operations may keep inferred result construction di
 
 ## Shape-contract mechanisms
 
-Choose the smallest mechanism that matches the operation's semantics:
+First classify the operation in
+[hip-shape-contract-inventory.md](hip-shape-contract-inventory.md), then choose
+the smallest mechanism that implements that category:
 
 | Shape contract | Mechanism |
 |---|---|
-| Result shape equals DPS init shape, including most multi-result DPS ops | Shared `HipDpsOpInterface` default |
-| Result shape equals a named input | `Hip_DpsOp_SameShape`, `reifyElementwiseSameShape`, and `verifySameShapeDpsOp` |
-| NumPy-style broadcast | `Hip_DpsOp_Broadcast`, `reifyBroadcastResultShape`, and the shared converter bridge |
-| Reduction with constant axes/keepdims | `Hip_DpsOp_Reduction` and reduction helpers |
-| Permutation | Shared pure `inferTransposeShape` plus `reifyTransposeByPerm` and verifier |
-| Gather/GatherND | Shared pure Gather/GatherND helpers plus reify/verifier thunks; dynamic GatherND tuple width falls back to outs |
-| GatherElements | `Hip_DpsOp_SameShape` with `indices` as its named source |
-| GatherBlockQuantized | Shared logical-dequantized Gather rule; packed int4 expands the surviving quantize axis |
-| OneHot, Compress, TopK | Dedicated reification thunks |
-| Pad | Exact affine input-dimension arithmetic for dense carrier pads; runtime pads use converter readback and reify from outs |
-| Slice | Shared static/SSA normalization; runtime i32/i64 controls use one grouped readback and exact extents |
-| Expand | Pure constant inference; grouped readback and checked destination construction for runtime targets |
-| Range | Constant controls fold exactly; runtime controls use one grouped readback and a checked result count |
-| Tile | Constant repeats use exact mixed shape arithmetic; runtime repeats use one bulk synchronized readback and reify from that exact init |
-| MatMul/Gemm | Shared operand-based helpers used by conversion and reification |
-| MatMulNBits | Shared pure rule based on A and N, reused by reify, conversion, and verification |
-| Forward Conv (rank-3 converter/rank-4 HIP op) | Shared signed-floor spatial-window formula used by converter, reification, and verifier |
-| Window Pool (spatial rank 1..3) | Shared signed floor/ceil spatial-window formula; optional indices reuse the values shape |
-| Rank-4 NCHW ConvTranspose | Shared ONNX formula used by converter, reification, and verifier |
-| LayerNormalization | Y equals input; Mean/InvStdDev use keepdims reduction shape over `[axis, rank)` |
-| LinearAttention | Shared output/state formula used by converter, reification, and verifier |
-| CausalConvWithState | Runtime-supported 1D output/state formulas from input and depthwise kernel |
-| SkipSimplifiedLayerNormalization | Output and optional residual sum equal input; training stats rejected |
-| GroupQueryAttention | Semantic query/head mapping plus `max(past capacity, total_seq_len)` or logical length alone without past; verifier covers structural/rank/head and statically decidable cache compatibility without reading payload lengths |
-| MultiHeadAttention | Default rank-3 fp16 Q/K/V result equals query; optional/cache forms route to GQA or are rejected |
-| Resize | N/C from input plus static spatial extents from the imported output template |
-| Runtime-dependent count, such as NonZero | DPS-init shape; unresolved dimensions remain dynamic |
+| `same_shape` | `Hip_DpsOp_SameShape` with one named source |
+| `broadcast` | `Hip_DpsOp_Broadcast` and the shared NumPy broadcast helpers |
+| `reduction` | `Hip_DpsOp_Reduction` and the shared axes/keepdims helpers |
+| `semantic` | `Hip_DpsOp_Semantic` plus a dedicated pure `infer*` rule, mixed `reify*` rule, and verifier |
+| `payload` | `Hip_DpsOp_Payload` plus an explicit constant-fold/readback/runtime policy; lift an already-exact destination when the payload cannot be re-read during reification |
+| `outs_authoritative` | `Hip_DpsOp_OutsAuthoritative`; the converter or runtime graph owns output metadata and reification intentionally lifts the destination |
+| Control-flow DPS | Tie each tensor result to its matching control-flow destination without claiming the compute-only `HipDpsOpInterface` contract |
 
 Expand is the payload-aware exception in that row. A constant target validates
 through `inferExpandShape`. A runtime target is copied once with
@@ -354,6 +336,16 @@ and inferred extents follow standard shaped-type compatibility: a dynamic extent
 on either side is compatible, while unequal static extents are contradictions.
 Only after every fallible static check succeeds may reification emit dimension
 SSA and destination builders create the destination.
+
+Compute-family destinations use the shared contract rule; a converter must not
+substitute an unrelated same-shape or positional builder. Exact payload and
+control-flow destinations may be constructed locally after their structural
+and static validation has completed. This includes normalized payload extents,
+control destinations, and standard-tensor intermediates that are not HIP
+compute-family results. When such a path already has a validated mixed shape,
+it uses `createEmptyTensorFromReifiedShape`; otherwise its narrow local builder
+remains the authority. Wrappers are consolidated only when result typing,
+encoding preservation, validation order, and failure atomicity are identical.
 
 The same split gives targeted operation verifiers a shape rule to check against.
 MatMul and Gemm use `verifyHipOpShape` with their `infer*` helper, so their
@@ -569,33 +561,6 @@ outputs are rejected before the HIP op is created. The existing decoder
 self-attention and rank-4 cross-attention routes to `hip.gqa` run first and
 retain their separate contracts.
 
-Reductions resolve to one internal out-to-in dimension map, consumed by both
-`inferReductionShape` (static extents) and `reifyReductionResultShape` (mixed
-extents used for destination construction and reification). The mapping matters
-for `keepdims = 0`: reducing axes `[1, 2]` of a rank-4 input maps output
-dimension 1 to input dimension 3, so a positional input-dimension copy is
-incorrect.
-
-`resolveReductionAxes` decides once whether axes are usable and returns
-`std::nullopt` when they are only known at runtime. Constant opset-13+ axes,
-attribute axes, absent axes, and empty axes use the shared semantic map.
-Runtime axes always produce a conversion error before creating `tensor.empty`.
-Negative axes are normalized and sorted, then must form one contiguous span.
-The runtime kernel flattens exactly that span: `reduce_size` is
-`input_elements / output_elements`, and `inner_size` is the product of input
-dimensions after the span's final axis. Non-contiguous sets such as `[0, 2]`
-cannot be represented and are rejected.
-
-Conversion materializes the normalized axes as an inline constant. Bufferization
-preserves it as a constant `memref.global`. The HIP op also carries a durable
-`normalized_axes` attribute; tensor and memref verification compare that
-attribute exactly against the structural constant source, so a forged marker is
-invalid. Reification uses the same checked pair. Lowering consumes the
-already-verified normalized attribute after dialect conversion has rewritten
-the global source, and never infers axes by comparing input and output extents,
-which would be ambiguous for equal extents such as reducing axis 0 versus axis
-1 of a `4x4` tensor.
-
 MatMul and Gemm accept a dynamic contraction K as unknown-compatible. Static
 equal K remains valid, while static unequal K is rejected by the pure shape
 rule before reification or conversion emits IR. HIP-to-LLVM passes both runtime
@@ -685,13 +650,19 @@ The pass inserts one cast per refined result when needed. Pre-existing non-DPS-i
 
 ### Phase 2: synchronize loop signatures
 
-When Phase 1 refines a value feeding `hip.loop`, the pass propagates types to a fixed point:
+After Phase 1, the pass propagates each `hip.loop` joined result contract to a
+fixed point:
 
-- synchronize loop result types;
 - synchronize the outlined body function's loop-carried argument and result types;
 - rerun local body refinement when narrowed entry types expose additional static information.
 
-The synchronization copies each loop init type to the corresponding loop result, outlined-body carried argument, and outlined-body function result. When the body signature changes, the pass re-runs local HIP result refinement so the existing terminator operands catch up. Casts are inserted on non-DPS uses of narrowed loop results when consumers still require the old type. This keeps loop operations, body signatures, terminators, and carried values type-consistent without rewriting unrelated function signatures. Phase 2 iterates to a fixed point, with a hard cap guarding against non-monotone implementation bugs.
+The loop result already carries the conservative joined carrier contract from
+outlining. Phase 2 copies that type to the outlined-body carried argument and
+function result; it does not re-narrow the result from `v_init`. When the body
+signature changes, the pass re-runs local HIP result refinement so the existing
+terminator operands catch up. Casts on non-DPS uses preserve older consumer
+types. Phase 2 iterates to a fixed point, with a hard cap guarding against
+non-monotone implementation bugs.
 
 ## Tensor-dimension resolution
 
@@ -798,15 +769,6 @@ compatibility complete before any `tensor.dim`, arithmetic, readback, or
 either side is dynamic; only unequal static extents contradict. A failed
 pattern therefore leaves the IR unchanged.
 
-Resize is semantic rather than payload-dependent at the HIP level. ONNX
-`sizes`/`scales` have already been resolved by the importer and are not operands
-of `hip.resize`; the runtime recovers each scale from the input/output
-descriptors. The shared rule therefore takes N/C from the input and the spatial
-extents from the imported output type, requiring every spatial extent to be
-static. A dynamic input N/C extent requires a dynamic output template extent;
-a static input extent may refine a dynamic template. This deliberately does not
-claim dynamic spatial support without carrying the payload.
-
 ## Pre-conversion loop-body rank inference
 
 `--hip-infer-loop-body-shapes` is a narrow pre-conversion backstop. It runs after loop outlining and before ONNX-to-HIP conversion to establish rank for unranked loop-carried values that would otherwise block conversion; it is not the general HIP shape-inference mechanism.
@@ -885,7 +847,6 @@ positive/negative extreme-step extent arithmetic without a GPU.
 ## Current limitations
 
 - ONNX MatMul rank-1 operands require promotion to rank 2 before constructing `hip.matmul`; the runtime and current verifier require rank at least 2.
-- MatMul supports whole-matrix batch broadcast and one-matrix-per-output-batch operands, including dynamic batch extents. Static partial per-axis broadcast is rejected during compilation; a dynamically concealed partial layout returns a recoverable runtime error.
 - Runtime reduction axes and non-contiguous constant axis sets are unsupported by the current flattened-span kernel ABI.
 - Converter migration to inferred-type builders is incremental; explicit result-type builders remain supported.
 - A future multi-result operation that needs custom `InferTypeOpInterface` logic may require a dedicated result-type inference implementation file.

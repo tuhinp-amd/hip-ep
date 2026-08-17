@@ -4,34 +4,9 @@ Licensed under the MIT License.
 -->
 # HIP shape contract inventory
 
-This ledger is the reviewed classification for every HIP DPS op.
-`test/lit/Dialect/hip-shape-contract-inventory.mlir` cross-checks the op and
-contract columns against TableGen. Status entries are migration work, not
-separate contract categories. Every leaf must inherit exactly one explicit
-same-shape, broadcast, reduction, semantic, payload, or outs-authoritative
-behavior family. The default local build runs the audit and fails when a DPS
-leaf uses `Hip_DpsOp` directly, selects multiple families, mismatches the
-inventory, or omits verifier wiring required by its family.
-
-The audit resolves the actual TableGen interface traits rather than inferring
-DPS status from `Hip_DpsOp` inheritance. Constant carriers, synchronized
-readbacks, allocation/frame ownership operations, and `hip.loop` do not
-implement `DestinationStyleOpInterface`; they have no DPS init and no
-result-shape contract to inventory. `hip.if` is different: it directly
-implements `DestinationStyleOpInterface`, ties each tensor result to an
-`o_init`, and is inventoried separately as control-flow DPS because it does not
-implement the compute-only `HipDpsOpInterface` reifier contract. Adding a
-compute DPS contract without both interfaces, or leaving any direct
-destination-style HIP op unclassified, fails the audit.
-
-The audit consumes `llvm-tblgen --dump-json`: superclass identity, generated
-interface traits, contract metadata, named same-shape sources, and
-`hasVerifier` are checked as structured records. Verifier-bearing families set
-`hasVerifier` in their TableGen base, so ODS emits the verifier declaration and
-dispatch; C++ compilation/linking rejects a missing implementation. Focused
-`--verify-diagnostics` and reification LIT fixtures test semantic behavior.
-The inventory audit deliberately does not infer C++ control or data flow and
-does not claim that every handwritten reifier is free of destination fallback.
+This leaf ledger is the reviewed classification for every HIP DPS operation.
+Contract meanings, implementation policy, and authoring guidance live in
+[hip-shape-inference.md](hip-shape-inference.md).
 
 | HIP control op | Classification | Destination/result policy |
 |---|---|---|
@@ -115,33 +90,3 @@ does not claim that every handwritten reifier is free of destination fallback.
 | `top_k` | `payload` | Selected axis extent comes from K payload | audited payload policy |
 | `transpose` | `semantic` | output[i] = input[perm[i]] | shared infer/reify/verifier |
 | `where` | `broadcast` | NumPy right-aligned broadcast over declared inputs | shared |
-
-## Contract meanings
-
-- `same_shape`: result shape equals one named input; converter/reify/verifier use that source.
-- `broadcast`: shared NumPy broadcast rule.
-- `reduction`: shared ONNX axes/keepdims rule.
-- `semantic`: dedicated operand/attribute formula.
-- `payload`: output shape depends on tensor payload values and uses an explicit constant-fold/readback/runtime policy.
-- `outs_authoritative`: the converter/runtime graph owns correct output metadata and reify intentionally lifts outs.
-
-Every row must inherit the exact explicit base for its contract. The three
-mechanical bases generate their shared shape behavior; the semantic, payload,
-and outs-authoritative wrappers only preserve the leaf's existing options while
-making its reviewed policy explicit. `Hip_DpsOp_SameShape` additionally records
-the named source accessor and generates reification plus structural DPS and
-static output verification. No DPS leaf may inherit `Hip_DpsOp` directly or
-retain `unclassified` in TableGen.
-
-Semantic families and the `SameShapeManualVerify` and
-`PayloadManualVerify` variants request verifier generation structurally.
-Their handwritten verifier definitions remain ordinary C++ checked by the
-compiler and by operation-specific negative LIT fixtures.
-
-Every `broadcast` and `reduction` row inherits a generated verifier from its
-parameterized TableGen base. Those verifiers compose the full structural DPS
-contract (uniform tensor/memref mode and tensor result/init parity) before
-checking shape semantics. Broadcast verifies all statically decidable extents.
-Reduction verifies exact output shape only for compile-time axes; payload-
-dynamic axes retain the converter-selected outs shape after rank, dtype, and
-attribute validation.

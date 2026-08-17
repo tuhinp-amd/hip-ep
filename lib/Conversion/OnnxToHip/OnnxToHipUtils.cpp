@@ -52,11 +52,6 @@ bool extractConstantIntVector(Value value,
   return extractConstantIntTensor(value, out, /*expectedRank=*/1);
 }
 
-bool isResultTypeCompatibleWithPayloadShape(
-    mlir::RankedTensorType resultType, llvm::ArrayRef<int64_t> inferredShape) {
-  return isResultTypeCompatibleWithInferredShape(resultType, inferredShape);
-}
-
 mlir::FailureOr<RotaryEmbeddingConfig>
 resolveRotaryEmbeddingConfig(mlir::PatternRewriter &rewriter,
                              mlir::Operation *op, mlir::Value input,

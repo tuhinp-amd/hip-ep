@@ -59,7 +59,7 @@ static FailureOr<SliceInput> inspectSliceInput(Value value) {
 
 static LogicalResult validateResultShape(RankedTensorType resultType,
                                          ArrayRef<int64_t> expected) {
-  return success(isResultTypeCompatibleWithPayloadShape(resultType, expected));
+  return success(isResultTypeCompatibleWithInferredShape(resultType, expected));
 }
 
 static SmallVector<Value> materializeValues(PatternRewriter &rewriter,
@@ -328,19 +328,24 @@ struct SliceToHip : public RewritePattern {
       return success();
     }
 
-    SmallVector<Value> dynamicSizes;
-    for (int64_t axis : llvm::seq<int64_t>(rank))
-      if (resultType.isDynamicDim(axis))
-        dynamicSizes.push_back(extentIndices[axis]);
-    Value init =
-        tensor::EmptyOp::create(rewriter, loc, resultType.getShape(),
-                                resultType.getElementType(), dynamicSizes);
+    SmallVector<OpFoldResult> exactShape;
+    exactShape.reserve(rank);
+    for (int64_t axis : llvm::seq<int64_t>(rank)) {
+      exactShape.push_back(resultType.isDynamicDim(axis)
+                               ? OpFoldResult(extentIndices[axis])
+                               : OpFoldResult(rewriter.getIndexAttr(
+                                     resultType.getDimSize(axis))));
+    }
+    FailureOr<Value> init = createEmptyTensorFromReifiedShape(
+        rewriter, loc, resultType, exactShape);
+    if (failed(init))
+      return failure();
 
     SmallVector<Value> operands = {context, data, parameters.valid};
     llvm::append_range(operands, parameters.starts);
     llvm::append_range(operands, parameters.steps);
     llvm::append_range(operands, extentIndices);
-    operands.push_back(init);
+    operands.push_back(*init);
 
     OperationState state(loc, SliceOp::getOperationName());
     state.addOperands(operands);

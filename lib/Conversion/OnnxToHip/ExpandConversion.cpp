@@ -73,7 +73,7 @@ struct ExpandToHip : public mlir::RewritePattern {
       if (mlir::failed(inferred))
         return rewriter.notifyMatchFailure(
             op, "constant Expand target is negative or broadcast-incompatible");
-      if (!isResultTypeCompatibleWithPayloadShape(resultType, *inferred))
+      if (!isResultTypeCompatibleWithInferredShape(resultType, *inferred))
         return rewriter.notifyMatchFailure(
             op, "Expand result type contradicts constant target");
       if (useStaticPlan) {

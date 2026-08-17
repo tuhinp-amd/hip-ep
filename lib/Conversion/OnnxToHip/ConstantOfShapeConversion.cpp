@@ -278,7 +278,7 @@ struct ConstantOfShapeFold : public mlir::RewritePattern {
     if (outShape.size() != static_cast<size_t>(resultType.getRank()))
       return rewriter.notifyMatchFailure(
           op, "shape input length must equal the result rank");
-    if (!isResultTypeCompatibleWithPayloadShape(resultType, outShape))
+    if (!isResultTypeCompatibleWithInferredShape(resultType, outShape))
       return rewriter.notifyMatchFailure(
           op, "result type contradicts ConstantOfShape payload");
     if (mlir::failed(validateScalarFillValue(op, rewriter, elemType)))
@@ -386,7 +386,7 @@ struct ConstantOfShapeDynamic : public mlir::RewritePattern {
       if (llvm::any_of(constantShape, [](int64_t dim) { return dim < 0; }))
         return rewriter.notifyMatchFailure(
             op, "negative dimension in ConstantOfShape input");
-      if (!isResultTypeCompatibleWithPayloadShape(resultType, constantShape))
+      if (!isResultTypeCompatibleWithInferredShape(resultType, constantShape))
         return rewriter.notifyMatchFailure(
             op, "result type contradicts ConstantOfShape payload");
     } else if (resultType.getRank() != 0 &&

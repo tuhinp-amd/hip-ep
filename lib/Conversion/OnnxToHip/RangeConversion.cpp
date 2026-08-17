@@ -238,13 +238,12 @@ struct RangeToHip : public RewritePattern {
           readback.getValues()[0], readback.getValues()[1],
           readback.getValues()[2], rewriter.getI64IntegerAttr(runtimeDataType),
           rewriter.getI64IntegerAttr(resultType.getDimSize(0)));
-      init = resultType.isDynamicDim(0)
-                 ? Value(tensor::EmptyOp::create(rewriter, loc,
-                                                 resultType.getShape(), elemTy,
-                                                 ValueRange{len}))
-                 : Value(tensor::EmptyOp::create(rewriter, loc,
-                                                 resultType.getShape(), elemTy,
-                                                 ValueRange{}));
+      SmallVector<OpFoldResult> exactShape = {len};
+      auto exactInit = createEmptyTensorFromReifiedShape(
+          rewriter, loc, resultType, exactShape);
+      if (failed(exactInit))
+        return failure();
+      init = *exactInit;
     }
 
     auto rangeOp = mlir::hip::RangeOp::create(rewriter, loc, ctx, startS,
