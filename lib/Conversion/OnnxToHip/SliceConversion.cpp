@@ -4,6 +4,8 @@
  */
 
 #include "OnnxToHipUtils.h"
+#include "hip/Dialect/IR/HipShapeUtilsCommon.h"
+#include "hip/Dialect/IR/HipShapeUtilsShapeOps.h"
 #include "hip/Support/SliceUtils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"

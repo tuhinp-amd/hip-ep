@@ -5,12 +5,12 @@
 //===- HipShapeUtilsShapeOps.cpp - Shape-transforming operation helpers --===//
 //
 // Category implementation for the public shape helpers declared in
-// `hip/Dialect/IR/HipShapeUtils.h`.
+// `hip/Dialect/IR/HipShapeUtilsShapeOps.h`.
 //
 //===----------------------------------------------------------------------===//
 
+#include "hip/Dialect/IR/HipShapeUtilsShapeOps.h"
 #include "HipShapeUtilsInternal.h"
-#include "hip/Dialect/IR/HipShapeUtils.h"
 #include "hip/Support/SliceUtils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"

@@ -153,7 +153,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for PR, formatting, AI-disclosure, and co
   through its `infer*` counterpart **before** touching the builder: a rewrite or
   reification that reports failure must leave the IR unchanged, so emitting IR
   is always the last step.
-- Keep shape machinery internal: only `infer*`/`reify*` rules belong in `HipShapeUtils.h`, while dimension maps and static folds stay file-static. Frontend-neutral conversion helper bodies belong in `HipConversionUtils.cpp`; `OnnxToHipUtils` retains ONNX import semantics and pattern-facing templates.
+- Keep shape machinery internal: only `infer*`/`reify*` rules belong in the `HipShapeUtils*.h` family headers, while dimension maps and static folds stay file-static. Frontend-neutral conversion helper bodies belong in `HipConversionUtils.cpp`; `OnnxToHipUtils` retains ONNX import semantics and pattern-facing templates.
 - Express "not known at compile time" as `std::optional`, not a parallel `bool` flag, so a caller cannot pass a value that contradicts the flag.
 - Make every HIP DPS leaf inherit its exact explicit TableGen contract base (`SameShape`, `Broadcast`, `Reduction`, `Semantic`, `Payload`, or `OutsAuthoritative`) and update `docs/design/hip-shape-contract-inventory.md`; the default local build/LIT audit rejects direct `Hip_DpsOp` leaves and contract-policy bypasses.
 - Fully dynamic broadcast uses `select(lhs == 1, rhs, lhs)`, not integer maximum: broadcasting extents 0 and 1 produces 0.

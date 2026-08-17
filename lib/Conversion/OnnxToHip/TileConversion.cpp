@@ -4,6 +4,7 @@
  */
 
 #include "OnnxToHipUtils.h"
+#include "hip/Dialect/IR/HipShapeUtilsShapeOps.h"
 
 #include "llvm/ADT/APInt.h"
 
