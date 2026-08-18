@@ -52,7 +52,7 @@ func.func @rank_zero(%ctx: !hip.context, %input: tensor<f32>) {
 func.func @mismatched_shape(
     %ctx: !hip.context, %input: tensor<2x4xf32>) {
   %output = tensor.empty() : tensor<2x5xf32>
-  // expected-error @+1 {{input and output dimensions must match at axis 1}}
+  // expected-error @+1 {{dim 1 of result mismatch: expected 4}}
   %result = hip.miopen.softmax(%ctx)
       ins(%input : tensor<2x4xf32>)
       outs(%output : tensor<2x5xf32>) -> tensor<2x5xf32>
